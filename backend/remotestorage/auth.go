@@ -142,14 +142,12 @@ type loginRequest struct {
 // to open. client_id is the listener's origin and redirect_uri that origin
 // plus "/" (same origin, no query: php-remote-storage and RSilo require it).
 func startLogin(authURL, scope string) (*loginRequest, error) {
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", loopbackPort))
+	// No fallback to another port: the origin is the client_id, so the
+	// server would treat a login from another port as a different app
+	addr := fmt.Sprintf("127.0.0.1:%d", loopbackPort)
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		// port taken (another login?): any free port works, the origin
-		// just has to match client_id
-		ln, err = net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			return nil, fmt.Errorf("failed to start login listener: %w", err)
-		}
+		return nil, fmt.Errorf("failed to start login listener on %s (is another rclone login running?): %w", addr, err)
 	}
 	origin := "http://" + ln.Addr().String()
 	stateBytes := make([]byte, 16)

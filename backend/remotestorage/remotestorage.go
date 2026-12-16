@@ -40,6 +40,7 @@ const (
 	minSleep      = 10 * time.Millisecond
 	maxSleep      = 2 * time.Second
 	decayConstant = 2
+	defaultScope  = "*:rw" // the whole storage
 )
 
 // Register with Fs
@@ -62,7 +63,7 @@ browser. Leave blank to enter the storage root and a token by hand.`,
 
 "*:rw" gives access to the whole storage. A category scope such as
 "documents:rw" limits rclone to documents/ (and public/documents/).`,
-			Default:  "*:rw",
+			Default:  defaultScope,
 			Advanced: true,
 		}, {
 			Name: "storage_root",
@@ -138,6 +139,9 @@ type Fs struct {
 	endpoint string // storage root URL ending in /
 	srv      *rest.Client
 	pacer    *fs.Pacer
+
+	encodedListingKeys bool // listing keys are percent-encoded (see armadiettoName)
+	headWithoutLength  bool // HEAD responses have no Content-Length
 }
 
 // Object describes a remoteStorage document
@@ -149,61 +153,6 @@ type Object struct {
 	modTime     time.Time
 	etag        string // unquoted
 	mimeType    string
-}
-
-// ------------------------------------------------------------
-// Folders which exist without documents
-//
-// remoteStorage folders exist only while they contain documents, but rclone
-// expects Mkdir'd folders to be removable with Rmdir and nonexistent ones to
-// report an error. Remember the folders this process has made or seen, keyed
-// by full URL so every Fs on the same account agrees.
-
-var knownDirs = struct {
-	sync.Mutex
-	m map[string]struct{}
-}{m: map[string]struct{}{}}
-
-func (f *Fs) markDir(dir string, withParents bool) {
-	knownDirs.Lock()
-	defer knownDirs.Unlock()
-	for {
-		knownDirs.m[f.dirURL(dir)] = struct{}{}
-		if !withParents || dir == "" {
-			return
-		}
-		dir = parentDir(dir)
-	}
-}
-
-func (f *Fs) forgetDir(dir string) (known bool) {
-	knownDirs.Lock()
-	defer knownDirs.Unlock()
-	key := f.dirURL(dir)
-	_, known = knownDirs.m[key]
-	delete(knownDirs.m, key)
-	return known
-}
-
-func (f *Fs) isKnownDir(dir string) bool {
-	knownDirs.Lock()
-	defer knownDirs.Unlock()
-	_, known := knownDirs.m[f.dirURL(dir)]
-	return known
-}
-
-// isCategory reports whether dir, relative to the storage root, is the root
-// itself or a category ("documents", "public/documents"): what scopes name
-func isCategory(dir string) bool {
-	return !strings.Contains(strings.TrimPrefix(dir, "public/"), "/")
-}
-
-func parentDir(dir string) string {
-	p := path.Dir(dir)
-	if p == "." || p == "/" {
-		return ""
-	}
-	return p
 }
 
 // ------------------------------------------------------------
@@ -219,12 +168,6 @@ func (f *Fs) String() string { return fmt.Sprintf("remoteStorage root '%s'", f.r
 
 // Features returns the optional features of this Fs
 func (f *Fs) Features() *fs.Features { return f.features }
-
-// Precision of the remote: modification times can't be set
-func (f *Fs) Precision() time.Duration { return fs.ModTimeNotSupported }
-
-// Hashes returns the supported hash types: ETags are opaque, not checksums
-func (f *Fs) Hashes() hash.Set { return hash.Set(hash.None) }
 
 // escapePath percent-encodes everything except unreserved characters and /.
 //
@@ -248,9 +191,9 @@ func escapePath(p string) string {
 	return b.String()
 }
 
-// lenientUnescape decodes valid %XX sequences for which keep returns true
-// (all of them if keep is nil) and leaves any other % as is
-func lenientUnescape(s string, keep func(byte) bool) string {
+// lenientUnescape decodes valid %XX sequences for which shouldDecode returns
+// true (all of them if shouldDecode is nil) and leaves any other % as is
+func lenientUnescape(s string, shouldDecode func(byte) bool) string {
 	unhex := func(c byte) (byte, bool) {
 		switch {
 		case '0' <= c && c <= '9':
@@ -267,7 +210,7 @@ func lenientUnescape(s string, keep func(byte) bool) string {
 		if s[i] == '%' && i+2 < len(s) {
 			hi, ok1 := unhex(s[i+1])
 			lo, ok2 := unhex(s[i+2])
-			if c := hi<<4 | lo; ok1 && ok2 && (keep == nil || keep(c)) {
+			if c := hi<<4 | lo; ok1 && ok2 && (shouldDecode == nil || shouldDecode(c)) {
 				b.WriteByte(c)
 				i += 2
 				continue
@@ -307,6 +250,7 @@ func (f *Fs) dirPath(dir string) string {
 	return p
 }
 
+// dirURL returns the full URL of dir, ending in / like dirPath
 func (f *Fs) dirURL(dir string) string { return f.endpoint + f.dirPath(dir) }
 
 // retryErrorCodes is a slice of error codes that we will retry
@@ -361,6 +305,7 @@ func errorHandler(resp *http.Response) error {
 	return e
 }
 
+// statusCode returns the HTTP status of an error from errorHandler, else 0
 func statusCode(err error) int {
 	var e *api.Error
 	if errors.As(err, &e) {
@@ -396,6 +341,7 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 		pacer:    fs.NewPacer(ctx, pacer.NewDefault(pacer.MinSleep(minSleep), pacer.MaxSleep(maxSleep), pacer.DecayConstant(decayConstant))),
 	}
 	f.srv.SetHeader("Authorization", "Bearer "+opt.Token)
+	f.setQuirks(opt.Vendor)
 	f.features = (&fs.Features{
 		CanHaveEmptyDirectories: false,
 		ReadMimeType:            true,
@@ -421,6 +367,85 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 		return f, fs.ErrorIsFile
 	}
 	return f, nil
+}
+
+// setQuirks adjusts the Fs for the server software named by the vendor option
+func (f *Fs) setQuirks(vendor string) {
+	switch vendor {
+	case "armadietto":
+		// It lists folder names as sent (percent-encoded) and document names
+		// through JS decodeURI, which leaves reserved characters
+		// (;/?:@&=+$,#) encoded, and its HEAD has no Content-Length
+		f.encodedListingKeys = true
+		f.headWithoutLength = true
+	}
+}
+
+// knownDirs holds the folders this process has made or seen, keyed by full
+// URL so every Fs on the same account agrees.
+//
+// remoteStorage folders exist only while they contain documents, but rclone
+// expects Mkdir'd folders to be removable with Rmdir and nonexistent ones to
+// report an error.
+var knownDirs = struct {
+	sync.Mutex
+	m map[string]struct{}
+}{m: map[string]struct{}{}}
+
+// markDir records dir, and with withParents its ancestors, as existing
+func (f *Fs) markDir(dir string, withParents bool) {
+	knownDirs.Lock()
+	defer knownDirs.Unlock()
+	for {
+		knownDirs.m[f.dirURL(dir)] = struct{}{}
+		if !withParents || dir == "" {
+			return
+		}
+		dir = parentDir(dir)
+	}
+}
+
+// forgetDir forgets dir and reports whether it was known
+func (f *Fs) forgetDir(dir string) (known bool) {
+	knownDirs.Lock()
+	defer knownDirs.Unlock()
+	key := f.dirURL(dir)
+	_, known = knownDirs.m[key]
+	delete(knownDirs.m, key)
+	return known
+}
+
+// isKnownDir reports whether dir was made or seen by this process
+func (f *Fs) isKnownDir(dir string) bool {
+	knownDirs.Lock()
+	defer knownDirs.Unlock()
+	_, known := knownDirs.m[f.dirURL(dir)]
+	return known
+}
+
+// isCategory reports whether dir, relative to the storage root, is the root
+// itself or a category ("documents", "public/documents"): what scopes name
+func isCategory(dir string) bool {
+	return !strings.Contains(strings.TrimPrefix(dir, "public/"), "/")
+}
+
+// parentDir returns the folder containing dir, "" for the storage root
+func parentDir(dir string) string {
+	p := path.Dir(dir)
+	if p == "." || p == "/" {
+		return ""
+	}
+	return p
+}
+
+// NewObject finds the Object at remote. If it can't be found it returns the
+// error fs.ErrorObjectNotFound.
+func (f *Fs) NewObject(ctx context.Context, remote string) (fs.Object, error) {
+	o := &Object{fs: f, remote: remote}
+	if err := o.readMetaData(ctx); err != nil {
+		return nil, err
+	}
+	return o, nil
 }
 
 // readDir returns the listing of dir; a missing or empty folder is
@@ -452,10 +477,7 @@ func (f *Fs) readDir(ctx context.Context, dir string) (*api.Listing, error) {
 	if len(listing.Items) == 0 {
 		return nil, fs.ErrorDirNotFound
 	}
-	if f.opt.Vendor == "armadietto" {
-		// armadietto lists folder names as sent (percent-encoded) and
-		// document names through JS decodeURI, which leaves reserved
-		// characters (;/?:@&=+$,#) encoded. See armadiettoName.
+	if f.encodedListingKeys {
 		items := make(map[string]api.Item, len(listing.Items))
 		for key, item := range listing.Items {
 			items[armadiettoName(key)] = item
@@ -490,20 +512,10 @@ func (f *Fs) List(ctx context.Context, dir string) (entries fs.DirEntries, err e
 			continue
 		}
 		o := &Object{fs: f, remote: remote}
-		o.setFromItem(&item)
+		o.setMetaDataFromItem(&item)
 		entries = append(entries, o)
 	}
 	return entries, nil
-}
-
-// NewObject finds the Object at remote. If it can't be found it returns the
-// error fs.ErrorObjectNotFound.
-func (f *Fs) NewObject(ctx context.Context, remote string) (fs.Object, error) {
-	o := &Object{fs: f, remote: remote}
-	if err := o.readMetaData(ctx); err != nil {
-		return nil, err
-	}
-	return o, nil
 }
 
 // Put the object. Ancestor folders are created implicitly by the server.
@@ -541,6 +553,9 @@ func (f *Fs) Rmdir(ctx context.Context, dir string) error {
 	return nil
 }
 
+// Precision of the remote: modification times can't be set
+func (f *Fs) Precision() time.Duration { return fs.ModTimeNotSupported }
+
 // Copy src to this remote using server-side copy operations.
 //
 // The protocol has no copy, so this always returns fs.ErrorCantCopy and
@@ -549,6 +564,9 @@ func (f *Fs) Rmdir(ctx context.Context, dir string) error {
 func (f *Fs) Copy(ctx context.Context, src fs.Object, remote string) (fs.Object, error) {
 	return nil, fs.ErrorCantCopy
 }
+
+// Hashes returns the supported hash types: ETags are opaque, not checksums
+func (f *Fs) Hashes() hash.Set { return hash.Set(hash.None) }
 
 // ------------------------------------------------------------
 
@@ -574,6 +592,82 @@ func (o *Object) Hash(ctx context.Context, t hash.Type) (string, error) {
 // Size returns the size of an object in bytes
 func (o *Object) Size() int64 { return o.size }
 
+// unquoteETag strips the quotes and any weak prefix from an ETag
+func unquoteETag(etag string) string {
+	return strings.Trim(strings.TrimPrefix(strings.TrimSpace(etag), "W/"), `"`)
+}
+
+// setMetaData sets the metadata from a listing item or HEAD response. A
+// missing or unparsable lastModified leaves the modtime unknown.
+func (o *Object) setMetaData(etag, mimeType string, size int64, lastModified string) {
+	o.hasMetaData = true
+	o.etag = unquoteETag(etag)
+	o.mimeType = mimeType
+	o.size = size
+	o.modTime = time.Time{}
+	if t, err := http.ParseTime(lastModified); err == nil {
+		o.modTime = t
+	}
+}
+
+// setMetaDataFromItem sets the metadata from a folder listing item
+func (o *Object) setMetaDataFromItem(item *api.Item) {
+	size := int64(-1)
+	if item.ContentLength != nil {
+		size = *item.ContentLength
+	}
+	o.setMetaData(item.ETag, item.ContentType, size, item.LastModified)
+}
+
+// readMetaData fetches the document's metadata with HEAD, falling back to
+// the parent listing for servers without HEAD (it is only a SHOULD)
+func (o *Object) readMetaData(ctx context.Context) error {
+	if o.hasMetaData {
+		return nil
+	}
+	if o.fs.headWithoutLength {
+		return o.readMetaDataFromParent(ctx)
+	}
+	opts := rest.Opts{Method: "HEAD", Path: o.fs.filePath(o.remote), NoResponse: true}
+	var resp *http.Response
+	err := o.fs.pacer.Call(func() (bool, error) {
+		var err error
+		resp, err = o.fs.srv.Call(ctx, &opts)
+		return o.fs.shouldRetry(ctx, resp, err)
+	})
+	switch code := statusCode(err); {
+	case err == nil && resp.ContentLength >= 0:
+		o.setMetaData(resp.Header.Get("ETag"), resp.Header.Get("Content-Type"), resp.ContentLength, resp.Header.Get("Last-Modified"))
+		return nil
+	case code == http.StatusNotFound || code == http.StatusConflict:
+		return fs.ErrorObjectNotFound
+	case err != nil && code != http.StatusMethodNotAllowed && code != http.StatusNotImplemented:
+		return err
+	}
+	return o.readMetaDataFromParent(ctx)
+}
+
+// readMetaDataFromParent finds the document in its parent folder's listing
+func (o *Object) readMetaDataFromParent(ctx context.Context) error {
+	dir, leaf := parentDir(o.remote), path.Base(o.remote)
+	listing, err := o.fs.readDir(ctx, dir)
+	if errors.Is(err, fs.ErrorDirNotFound) {
+		return fs.ErrorObjectNotFound
+	}
+	if err != nil {
+		return err
+	}
+	name := o.fs.opt.Enc.FromStandardName(leaf)
+	if item, ok := listing.Items[name]; ok {
+		o.setMetaDataFromItem(&item)
+		return nil
+	}
+	if _, ok := listing.Items[name+"/"]; ok {
+		return fs.ErrorIsDir
+	}
+	return fs.ErrorObjectNotFound
+}
+
 // ModTime returns the server's Last-Modified (its upload time) when it sends
 // one, which drafts before -11 don't; otherwise --default-time
 func (o *Object) ModTime(ctx context.Context) time.Time {
@@ -593,87 +687,6 @@ func (o *Object) Storable() bool { return true }
 
 // MimeType returns the document's Content-Type
 func (o *Object) MimeType(ctx context.Context) string { return o.mimeType }
-
-// ID returns the document's ETag
-func (o *Object) ID() string { return o.etag }
-
-func unquoteETag(etag string) string {
-	return strings.Trim(strings.TrimPrefix(strings.TrimSpace(etag), "W/"), `"`)
-}
-
-func (o *Object) setFromItem(item *api.Item) {
-	o.hasMetaData = true
-	o.etag = unquoteETag(item.ETag)
-	o.mimeType = item.ContentType
-	o.size = -1
-	if item.ContentLength != nil {
-		o.size = *item.ContentLength
-	}
-	o.modTime = time.Time{}
-	if t, err := http.ParseTime(item.LastModified); err == nil {
-		o.modTime = t
-	}
-}
-
-func (o *Object) setFromHeader(h http.Header, contentLength int64) {
-	o.hasMetaData = true
-	o.etag = unquoteETag(h.Get("ETag"))
-	o.mimeType = h.Get("Content-Type")
-	o.size = contentLength
-	o.modTime = time.Time{}
-	if t, err := http.ParseTime(h.Get("Last-Modified")); err == nil {
-		o.modTime = t
-	}
-}
-
-// readMetaData fetches the document's metadata with HEAD, falling back to
-// the parent listing for servers without HEAD (it is only a SHOULD)
-func (o *Object) readMetaData(ctx context.Context) error {
-	if o.hasMetaData {
-		return nil
-	}
-	if o.fs.opt.Vendor == "armadietto" {
-		// its HEAD responses carry no Content-Length
-		return o.readMetaDataFromParent(ctx)
-	}
-	opts := rest.Opts{Method: "HEAD", Path: o.fs.filePath(o.remote), NoResponse: true}
-	var resp *http.Response
-	err := o.fs.pacer.Call(func() (bool, error) {
-		var err error
-		resp, err = o.fs.srv.Call(ctx, &opts)
-		return o.fs.shouldRetry(ctx, resp, err)
-	})
-	switch code := statusCode(err); {
-	case err == nil && resp.ContentLength >= 0:
-		o.setFromHeader(resp.Header, resp.ContentLength)
-		return nil
-	case code == http.StatusNotFound || code == http.StatusConflict:
-		return fs.ErrorObjectNotFound
-	case err != nil && code != http.StatusMethodNotAllowed && code != http.StatusNotImplemented:
-		return err
-	}
-	return o.readMetaDataFromParent(ctx)
-}
-
-func (o *Object) readMetaDataFromParent(ctx context.Context) error {
-	dir, leaf := parentDir(o.remote), path.Base(o.remote)
-	listing, err := o.fs.readDir(ctx, dir)
-	if errors.Is(err, fs.ErrorDirNotFound) {
-		return fs.ErrorObjectNotFound
-	}
-	if err != nil {
-		return err
-	}
-	name := o.fs.opt.Enc.FromStandardName(leaf)
-	if item, ok := listing.Items[name]; ok {
-		o.setFromItem(&item)
-		return nil
-	}
-	if _, ok := listing.Items[name+"/"]; ok {
-		return fs.ErrorIsDir
-	}
-	return fs.ErrorObjectNotFound
-}
 
 // Open an object for read. Range support is only a MAY, so a server which
 // ignores the Range header has the unwanted bytes discarded here.
@@ -719,11 +732,6 @@ func (o *Object) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadClo
 	return resp.Body, nil
 }
 
-// Update the object with the contents of the io.Reader
-func (o *Object) Update(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) error {
-	return o.upload(ctx, in, src, options...)
-}
-
 // conditionalHeaders returns If-Match for the last known ETag, if enabled
 func (o *Object) conditionalHeaders() map[string]string {
 	if !o.fs.opt.ConditionalWrites || o.etag == "" {
@@ -743,21 +751,21 @@ func (o *Object) contentType(ctx context.Context, src fs.ObjectInfo) string {
 			return t
 		}
 	}
+	if !o.hasMetaData {
+		// A Put may still land on a document (rcat, --no-check-dest, the VFS
+		// uploading a temp file renamed over one), so look for a type to keep
+		existing := &Object{fs: o.fs, remote: o.remote}
+		if existing.readMetaData(ctx) == nil {
+			o.mimeType = existing.mimeType
+		}
+	}
 	if o.mimeType != "" {
 		return o.mimeType
 	}
-	t := fs.MimeTypeFromName(src.Remote())
-	if t == "application/octet-stream" && !o.hasMetaData {
-		// A Put may still land on a document, e.g. the VFS uploading a temp
-		// file it renamed over one, so look for a type to keep
-		existing := &Object{fs: o.fs, remote: o.remote}
-		if existing.readMetaData(ctx) == nil && existing.mimeType != "" {
-			return existing.mimeType
-		}
-	}
-	return t
+	return fs.MimeTypeFromName(src.Remote())
 }
 
+// upload sends the document with PUT, then reads back its metadata
 func (o *Object) upload(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) error {
 	opts := rest.Opts{
 		Method:       "PUT",
@@ -785,6 +793,11 @@ func (o *Object) upload(ctx context.Context, in io.Reader, src fs.ObjectInfo, op
 	return o.readMetaData(ctx)
 }
 
+// Update the object with the contents of the io.Reader
+func (o *Object) Update(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) error {
+	return o.upload(ctx, in, src, options...)
+}
+
 // Remove an object
 func (o *Object) Remove(ctx context.Context) error {
 	opts := rest.Opts{
@@ -808,6 +821,9 @@ func (o *Object) Remove(ctx context.Context) error {
 	}
 	return err
 }
+
+// ID returns the document's ETag
+func (o *Object) ID() string { return o.etag }
 
 // Check the interfaces are satisfied
 var (

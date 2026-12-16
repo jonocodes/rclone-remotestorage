@@ -4,7 +4,22 @@
 
 Test numbers were re-run 2026-11-02 (`just test-integration`: armadietto and RSilo each 86 passed, 0 failed; `just test-all`: all suites passed first try). The 5apps fstests run was repeated 2026-11-02 after all the fixes and passed in 76s (no per-test count; the 2026-10-19 run was 86 passed, 0 failed). A manual `nfsmount` check on macOS against 5apps passed the same day.
 
-## After filing: wait for agreement on the issue, then open the PR
+## After filing
+
+### Update 2026-12-16: waiting for agreement gains nothing
+
+Six weeks after our comment, #10236 still has no maintainer reply. We checked every new-backend PR opened since the template rule (2026-06-18), all 12 of them:
+
+- **None was closed for lacking prior agreement.** ncw swept the backlog on 06-18 and 10-14/15, closing stale PRs, duplicates and dead services, but left every undiscussed backend PR open. The only time he cited the rule was #9967, a trivial refactor closed as churn.
+- **None has been reviewed either**, draft or not, agreed or not. Quark (#9661/#9662) waited as a draft, @-mentioned ncw, and got nothing in 5 months. Voltn (#10056), funambol (#9536) and harbor0 (#10600) are open and ready, with no ncw review.
+- **No maintainer has said "go ahead" on any proposal issue.** #9661, #10236, #10447, #10599 and #10614 have no maintainer comments.
+- **Backends get merged in windows before releases.** kDrive and dosya were reviewed in late September and merged for v1.76 (shipped 2026-11-06); ncw wrote on kDrive "I want to get this merged for v1.76". The v1.77 milestone is due 2027-02-05, and no backend has been added since 10-31.
+
+So the "may be closed" warning hasn't been enforced for backends, and agreement on the issue isn't how backends get in. A ready (non-draft) PR linking #10236, with the `test_all` result, is how to get into ncw's queue for the v1.77 window. Opening it is the project owner's call; as of 2026-12-16 it hasn't been opened. A short comment on the PR in early January tying it to v1.77 matches how ncw has scheduled backends before (inference, not tested).
+
+The fork branch was rebased on master on 2026-12-16 (`5c6f8e997`, one commit, 0 behind) after the fixes below; `test_all` passed on it, all first try.
+
+### 2026-11-10: wait for agreement on the issue (superseded)
 
 As of 2026-11-10 the issue has no maintainer reply. **Don't open the PR until there is one.** rclone's pull request template (added by ncw 2026-06-18) says: "Anything beyond a trivial fix … should be discussed and agreed in an issue BEFORE you open a pull request. Pull requests for larger changes that have not been discussed in an issue first may be closed." Its checklist asks you to tick "This change is trivial **OR** it has been discussed and agreed in the linked issue."
 
@@ -14,7 +29,7 @@ So instead of a PR, we commented on #10236 (2026-11-10, below) linking the pushe
 
 The template also requires, for a new backend, "A test account so the maintainers can run the integration tests daily". Our position (decided 2026-11-10, stated in the comment): none is needed, because the self-starting Docker servers cover it the way they do for sftp, webdav and smb. That replaced the original question 3 and the offer to try for a 5apps account.
 
-The fork's commits were squashed into one, `4fd3ce0dc` (`remotestorage: add remoteStorage backend - fixes #10236`), on 2026-11-10, as CONTRIBUTING's "Squashing your commits" describes. Same content as the two commits the comment was posted on. Rebase it on master before opening the PR.
+The fork's commits were squashed into one, `4fd3ce0dc` (`remotestorage: add remoteStorage backend - fixes #10236`), on 2026-11-10, as CONTRIBUTING's "Squashing your commits" describes. Same content as the two commits the comment was posted on. Since rebased (see the 2026-12-16 update).
 
 ### Comment on #10236
 

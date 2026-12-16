@@ -314,14 +314,19 @@ func TestMoveByDownloadUpload(t *testing.T) {
 	assert.Equal(t, "application/json", docs["d/existing"].contentType)
 }
 
-// The VFS may upload a temp file renamed over a document as a new file (Put),
-// and the name alone says nothing about an extensionless app document's type
+// A Put can land on an existing document (rcat, --no-check-dest, the VFS
+// uploading a temp file renamed over one), and the document's type is the
+// app's choice, which a guess from the name can't recover
 func TestPutKeepsExistingContentType(t *testing.T) {
 	ctx := context.Background()
-	docs := map[string]*memDoc{"d/note": {`{"n":1}`, "application/json", "e1"}}
+	docs := map[string]*memDoc{
+		"d/note":     {`{"n":1}`, "application/json", "e1"},
+		"d/data.txt": {`{"n":1}`, "application/json", "e2"},
+	}
 	f := newTestFs(t, memServer(t, docs), nil)
 	for remote, want := range map[string]string{
 		"d/note":     "application/json",
+		"d/data.txt": "application/json",
 		"d/fresh":    "application/octet-stream",
 		"d/text.txt": "text/plain; charset=utf-8",
 	} {

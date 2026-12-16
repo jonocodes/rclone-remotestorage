@@ -28,7 +28,7 @@ func Config(ctx context.Context, name string, m configmap.Mapper, in fs.ConfigIn
 	address, _ := m.Get("user_address")
 	scope, _ := m.Get("scope")
 	if scope == "" {
-		scope = "*:rw"
+		scope = defaultScope
 	}
 
 	switch in.State {

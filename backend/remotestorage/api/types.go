@@ -7,17 +7,13 @@ import (
 	"strings"
 )
 
-// FolderDescriptionContext is the @context of a folder listing (-02 and later)
-const FolderDescriptionContext = "http://remotestorage.io/spec/folder-description"
-
 // Listing is the JSON-LD body returned by a GET on a folder (path ending in /).
 //
 // Keys of Items are item names (not URI encoded). Folders end in "/" and
 // carry only an ETag; documents also carry Content-Type, Content-Length and,
 // from draft -11 on, Last-Modified.
 type Listing struct {
-	Context string          `json:"@context"`
-	Items   map[string]Item `json:"items"`
+	Items map[string]Item `json:"items"`
 }
 
 // Item is a folder or document description inside a Listing

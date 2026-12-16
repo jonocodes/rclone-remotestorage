@@ -99,7 +99,9 @@ y/e/d> y
 The server shows a consent page listing the access rclone asks for.
 Once you allow it, the browser hands the token to rclone on a local
 listener at `http://127.0.0.1:53682/`, which may require you to
-unblock it if you are using a host firewall.
+unblock it if you are using a host firewall. If that port is in use, for example by
+another rclone login, the login fails rather than use another port,
+because the server identifies rclone by that address.
 
 remoteStorage servers only offer the OAuth implicit grant, so tokens
 can't be refreshed. When a token expires or is revoked, log in again
@@ -185,6 +187,11 @@ name. When overwriting a document, rclone keeps the document's existing
 `application/octet-stream`. This means editing an app's document
 without a file extension, e.g. through `rclone mount`, does not change
 its type.
+
+To do that when rclone doesn't already know a file exists, e.g. with
+`rclone rcat` or `--no-check-dest`, the backend first checks whether the
+document is there, which costs one extra request per upload of a new file
+when the source has no MIME type of its own.
 
 ### Conflicts with apps
 

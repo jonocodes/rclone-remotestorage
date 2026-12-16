@@ -54,7 +54,10 @@ add docs/content/docs.md before '^- [[]rsync[.]net[]]' \
   '- [remoteStorage](/remotestorage/)'
 add docs/content/_index.md before '^[{][{]< provider name="rsync[.]net"' \
   '{{< provider name="remoteStorage" home="https://remotestorage.io/" config="/remotestorage/" >}}'
-add docs/layouts/chrome/navbar.html before 'dropdown-letter-heading">S &ndash; Z' \
+# The navbar moved to partials/ after v1.76
+navbar=docs/layouts/partials/navbar.html
+[ -f "$SRC/$navbar" ] || navbar=docs/layouts/chrome/navbar.html
+add "$navbar" before 'dropdown-letter-heading">S &ndash; Z' \
   '          <a class="dropdown-item" href="/remotestorage/">remoteStorage</a>'
 add bin/make_manual.py before '^    "seafile\.md",$' \
   '    "remotestorage.md",'

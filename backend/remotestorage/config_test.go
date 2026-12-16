@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -208,4 +209,17 @@ func TestConfigManual(t *testing.T) {
 	runConfig(t, m, map[string]string{"config_refresh_token": "true", "token": " new\n"})
 	assert.Equal(t, "https://example.com/storage/alice", m["storage_root"])
 	assert.Equal(t, "new", m["token"])
+}
+
+// The loopback origin is the client_id, so a login on another port would be
+// a different app to the server: fail like oauthutil instead
+func TestLoginPortTaken(t *testing.T) {
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", loopbackPort))
+	if err != nil {
+		t.Skipf("port %d not free: %v", loopbackPort, err)
+	}
+	defer func() { _ = ln.Close() }()
+	_, err = startLogin("https://example.com/oauth", "*:rw")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "53682")
 }
