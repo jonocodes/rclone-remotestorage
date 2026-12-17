@@ -141,7 +141,9 @@ already have one for the account.
 rclone only accepts `https` addresses from WebFinger, so that neither
 your password nor the token is sent unencrypted (plain `http` is accepted
 for a server on the same machine). If your server announces `http`
-addresses, fix its configuration or configure the remote by hand.
+addresses, fix its configuration or configure the remote by hand: give
+`storage_root` and `auth_url` (the OAuth endpoint from the WebFinger
+response) to log in with your browser, or `storage_root` and `token`.
 
 To configure a remote without WebFinger or a browser at all, leave
 `user_address` empty and give the storage root and token directly:
@@ -197,7 +199,8 @@ its type.
 To do that when rclone doesn't already know a file exists, e.g. with
 `rclone rcat` or `--no-check-dest`, the backend first checks whether the
 document is there, which costs one extra request per upload of a new file
-when the source has no MIME type of its own.
+when the source has no MIME type of its own. After every upload rclone
+also reads back the document's size and modification time.
 
 ### Conflicts with apps
 
@@ -248,10 +251,14 @@ the size, so if an app changes a document without changing its size
 the mount keeps showing the old contents. With `writes`, files are read
 from the server each time they are opened.
 
-The [conflict protection](#conflicts-with-apps) only covers a short
-window in a mount. If a write is refused with a conflict the mount
-retries it, and once its directory cache expires the retry is made
-against the app's new version and succeeds, overwriting it.
+In a mount, a write refused by the [conflict
+protection](#conflicts-with-apps) stays in the VFS cache. The server
+keeps the app's version, and rclone retries the upload with increasing
+back-off, logging an error each time. The retries keep failing while
+the mount runs. When the mount is restarted, rclone uploads the cached
+file over the app's version. To keep the app's version instead, stop
+the mount and delete the file from the VFS cache directory (under both
+`vfs` and `vfsMeta`) before starting it again.
 
 ### Restricted filename characters
 
@@ -420,10 +427,13 @@ Use your 5apps user address, e.g. `alice@5apps.com`, as described in
 
 [armadietto](https://github.com/remotestorage/armadietto) is a
 self-hosted remoteStorage server in Node.js. Its folder listings return
-document names percent-encoded, and its `HEAD` responses have no
-`Content-Length`. Set the advanced `vendor` option to `armadietto` to
-work around both. With it set, names which literally contain `%XX`
-sequences can't be told apart from encoded ones.
+document names percent-encoded. Set the advanced `vendor` option to
+`armadietto` to work around this. With it set, names which literally
+contain `%XX` sequences can't be told apart from encoded ones.
+
+armadietto v0.6.4 and earlier send no `Content-Length` with `HEAD`, so
+rclone reads sizes from folder listings instead, which is slower in
+large folders.
 
 ### RSilo
 

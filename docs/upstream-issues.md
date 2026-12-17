@@ -52,7 +52,7 @@ Draft:
 
 ### 2. HEAD responses omit Content-Length
 
-**Status:** fixed upstream by [#179](https://github.com/remotestorage/armadietto/pull/179), merged 2026-12-13; in the `armadietto-monolithic` image pushed 2026-12-16 (the one the tests pin), but in no tagged release yet (latest v0.6.4). Keep the workaround until a release ships it, since existing deployments still lack it. Originally filed 2026-10-19 as [#174](https://github.com/remotestorage/armadietto/issues/174). **Workaround:** with `vendor = armadietto`, metadata comes from the parent listing instead of HEAD.
+**Status:** fixed upstream by [#179](https://github.com/remotestorage/armadietto/pull/179), merged 2026-12-13; in the `armadietto-monolithic` image pushed 2026-12-16 (the one the tests pin), but in no tagged release yet (latest v0.6.4). Since 2026-12-16 the backend needs no setting for it: it uses HEAD when the response has a Content-Length and the parent listing otherwise, so both fixed and older deployments work. Originally filed 2026-10-19 as [#174](https://github.com/remotestorage/armadietto/issues/174). **Workaround:** automatic (see above); `vendor = armadietto` no longer affects HEAD.
 
 Draft:
 

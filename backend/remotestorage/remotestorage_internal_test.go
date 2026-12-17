@@ -10,11 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jonocodes/rclone-remotestorage/backend/remotestorage/api"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config/configmap"
 	"github.com/rclone/rclone/fs/fserrors"
 	"github.com/rclone/rclone/fs/object"
 	"github.com/rclone/rclone/fs/operations"
+	"github.com/rclone/rclone/lib/pacer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -82,7 +84,7 @@ func TestListArmadiettoKeys(t *testing.T) {
 	o := got["t/c d@+.txt"].(*Object)
 	assert.Equal(t, int64(5), o.Size())
 	assert.Equal(t, "text/plain", o.MimeType(context.Background()))
-	assert.Equal(t, "2", o.ID())
+	assert.Equal(t, "2", o.etag)
 	assert.Equal(t, 2026, o.ModTime(context.Background()).Year())
 }
 
@@ -344,6 +346,7 @@ func memServer(t *testing.T, docs map[string]*memDoc) http.HandlerFunc {
 			body, _ := io.ReadAll(r.Body)
 			n++
 			docs[p] = &memDoc{string(body), r.Header.Get("Content-Type"), fmt.Sprint("v", n)}
+			w.Header().Set("ETag", `"`+docs[p].etag+`"`)
 			w.WriteHeader(http.StatusCreated)
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
@@ -458,4 +461,84 @@ func TestNewFsScopedRootProbe(t *testing.T) {
 	entries, err := f.List(context.Background(), "")
 	require.NoError(t, err)
 	assert.Len(t, entries, 1)
+}
+
+// A server asking to slow down is waited for as long as it asks, and the
+// error still says what the server answered
+func TestShouldRetryHonoursRetryAfter(t *testing.T) {
+	resp := &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"5"}}}
+	retry, err := shouldRetry(context.Background(), resp, &api.Error{StatusCode: http.StatusTooManyRequests})
+	assert.True(t, retry)
+	wait, ok := pacer.IsRetryAfter(err)
+	assert.True(t, ok, "the pacer must see the wait")
+	assert.Equal(t, 5*time.Second, wait)
+	assert.Equal(t, http.StatusTooManyRequests, statusCode(err))
+}
+
+// An ETag is a version, not an identity: equal ETags on two accounts (or
+// servers) don't make two documents the same file, which rclone move would
+// take as a reason to keep the source
+func TestEqualETagsAreNotSameObject(t *testing.T) {
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1")
+		w.Header().Set("ETag", `"1"`)
+	}
+	a, err := newTestFs(t, handler, nil).NewObject(context.Background(), "doc")
+	require.NoError(t, err)
+	srv := httptest.NewServer(http.HandlerFunc(handler))
+	t.Cleanup(srv.Close)
+	other, err := NewFs(context.Background(), "other", "", configmap.Simple{"storage_root": srv.URL + "/storage/bob", "token": "tok"})
+	require.NoError(t, err)
+	b, err := other.NewObject(context.Background(), "doc")
+	require.NoError(t, err)
+	assert.False(t, operations.SameObject(a, b))
+}
+
+// The ETag to send with the next overwrite is the one the PUT returned:
+// reading it back could pick up an app's write made in between, and the
+// next overwrite would then replace that write without a conflict
+func TestUploadKeepsETagFromPut(t *testing.T) {
+	ctx := context.Background()
+	docs := map[string]*memDoc{}
+	mem := memServer(t, docs)
+	f := newTestFs(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead && docs["d/doc"] != nil && docs["d/doc"].etag == "v1" {
+			docs["d/doc"] = &memDoc{"app", "text/plain", "app1"} // an app writes
+		}
+		mem(w, r)
+	}, nil)
+	o, err := f.Put(ctx, strings.NewReader("new"), srcInfo("d/doc", 3, "text/plain"))
+	require.NoError(t, err)
+	assert.Equal(t, "v1", o.(*Object).etag)
+	err = o.Update(ctx, strings.NewReader("newer"), srcInfo("d/doc", 5, "text/plain"))
+	assert.Equal(t, http.StatusPreconditionFailed, statusCode(err))
+	assert.Equal(t, "app", docs["d/doc"].body)
+}
+
+// A Put which lands on an existing document (rcat, --no-check-dest, the VFS)
+// is conditional on the ETag found when looking for its type
+func TestPutOverExistingIsConditional(t *testing.T) {
+	ctx := context.Background()
+	docs := map[string]*memDoc{"d/note": {"old", "application/json", "e1"}}
+	var ifMatch string
+	mem := memServer(t, docs)
+	f := newTestFs(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			ifMatch = r.Header.Get("If-Match")
+		}
+		mem(w, r)
+	}, nil)
+	_, err := f.Put(ctx, strings.NewReader("new"), srcInfo("d/note", 3, ""))
+	require.NoError(t, err)
+	assert.Equal(t, `"e1"`, ifMatch)
+}
+
+// Listings from before draft -02 ({name: etag}, no "items") can't be read,
+// which must not look like an empty folder
+func TestListRejectsOldListing(t *testing.T) {
+	f := newTestFs(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"a.txt":"123"}`)
+	}, nil)
+	_, err := f.List(context.Background(), "")
+	assert.ErrorContains(t, err, "draft-02")
 }

@@ -18,7 +18,7 @@ rm -f "$SRC"/backend/remotestorage/remotestorage_outoftree.go
 # rclone after v1.76 has fs.ConfigInputSensitive; older ones keep the stand-in
 if grep -q "^func ConfigInputSensitive" "$SRC/fs/backend_config.go"; then
   rm "$SRC/backend/remotestorage/config_outoftree.go"
-  sed -i "s/\\bconfigInputSensitive(/fs.ConfigInputSensitive(/" "$SRC/backend/remotestorage/config.go"
+  sed -i "s/\\bconfigInputSensitive(/fs.ConfigInputSensitive(/" "$SRC/backend/remotestorage/auth.go"
 fi
 grep -rl 'github.com/jonocodes/rclone-remotestorage/' "$SRC/backend/remotestorage" |
   xargs sed -i 's#github.com/jonocodes/rclone-remotestorage/#github.com/rclone/rclone/#g'

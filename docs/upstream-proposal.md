@@ -17,7 +17,7 @@ Six weeks after our comment, #10236 still has no maintainer reply. We checked ev
 
 So the "may be closed" warning hasn't been enforced for backends, and agreement on the issue isn't how backends get in. A ready (non-draft) PR linking #10236, with the `test_all` result, is how to get into ncw's queue for the v1.77 window. Opening it is the project owner's call; as of 2026-12-16 it hasn't been opened. A short comment on the PR in early January tying it to v1.77 matches how ncw has scheduled backends before (inference, not tested).
 
-The fork branch was rebased on master on 2026-12-16 (`5c6f8e997`, one commit, 0 behind) after the fixes below; `test_all` passed on it, all first try.
+The fork branch is kept as one commit on current master (0 behind as of 2026-12-16) with the fixes from three review passes; `test_all` passes on it, all first try. The PR body draft is in [upstream-pr.md](upstream-pr.md).
 
 ### 2026-11-10: wait for agreement on the issue (superseded)
 

@@ -84,4 +84,4 @@ upstream-sync:
 
 # upstream-sync, then rclone's full integration matrix in the fork (rclone master)
 upstream-test-all *args: upstream-sync
-    cd "$RCLONE_FORK" && go vet ./backend/remotestorage/ && go run ./fstest/test_all -backends remotestorage -output "$(mktemp -d)" {{args}}
+    cd "$RCLONE_FORK" && go vet ./backend/remotestorage/ && go test ./backend/all/ ./backend/remotestorage/ && go run ./fstest/test_all -backends remotestorage -output "$(mktemp -d)" {{args}}
