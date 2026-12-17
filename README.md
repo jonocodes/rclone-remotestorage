@@ -62,9 +62,9 @@ The integration suite runs against two local servers, started and stopped automa
 | Remote | Server | Covers |
 |---|---|---|
 | `TestRemoteStorage:` | armadietto (classic) in Docker (`armadietto-monolithic`, pinned by digest to the 2026-12-16 image) | old-style server: draft -10, no Last-Modified, no Range, its listing-name quirks (`vendor = armadietto`) |
-| `TestRemoteStorageRSilo:` | [RSilo](https://github.com/jonocodes/RSilo) offline server in Docker (`ghcr.io/jonocodes/rsilo:0.4.1`, SQLite + a local directory) | modern server: draft -27, Last-Modified, HEAD with Content-Length, `206` byte ranges, spec-correct item names |
+| `TestRemoteStorageRSilo:` | [RSilo](https://github.com/jonocodes/RSilo) offline server in Docker (`ghcr.io/jonocodes/rsilo` 0.4.1, pinned by digest; SQLite + a local directory) | modern server: draft -27, Last-Modified, HEAD with Content-Length, `206` byte ranges, spec-correct item names |
 
-The RSilo image is pinned to a release so rclone's integration server tests against a fixed server. To test an RSilo branch, build it and point `RSILO_IMAGE` at the build: `docker build -t rsilo:dev ../RSilo && RSILO_IMAGE=rsilo:dev just test-integration`. The token comes from RSilo's `dev-token` script, run inside the container.
+The RSilo image is pinned by digest (the multi-arch image of release 0.4.1), like armadietto, so rclone's integration server tests against a fixed server that can't change under it, even though the image lives under this project's owner. To bump it, take the new release's index digest from `docker manifest inspect` or `docker image inspect --format '{{.RepoDigests}}'` (the one whose manifest lists both platforms). To test an RSilo branch: `docker build -t rsilo:dev ../RSilo && just test-rsilo-image rsilo:dev` (any image works; it runs under a separate remote name because rclone's test runner always uses the pinned script for `TestRemoteStorageRSilo:`). The token comes from RSilo's `dev-token` script, run inside the container.
 
 ## Docs
 

@@ -69,7 +69,7 @@ I linked this implementation on the issue on 2026-11-10 and have kept it rebased
 
 **Test account:** not needed. remoteStorage is an open protocol with self-hostable servers, so the backend is tested the same way as sftp, webdav and smb: `fstest/testserver/init.d/` starts two servers in Docker. `TestRemoteStorage` runs armadietto, the reference server (an older spec revision, draft -10), and `TestRemoteStorageRSilo` runs RSilo (a modern one, draft -27). Between them they cover both the old and new protocol behaviour. Each script creates a user and gets an access token by itself, so the integration server can run both without any credentials or external service.
 
-Disclosure: RSilo is my own server. I use it as the second test server because it implements the current draft and armadietto implements -10. The image is published at `ghcr.io/jonocodes/rsilo`; happy to have it mirrored or rebuilt from source if you prefer.
+Disclosure: RSilo is my own server. I use it as the second test server because it implements the current draft and armadietto implements -10. The test script pins its image (`ghcr.io/jonocodes/rsilo`, release 0.4.1) by digest, so it can't change under the integration server. Happy to have it mirrored under `rclone/` or built from source instead if you prefer.
 
 #### Checklist
 

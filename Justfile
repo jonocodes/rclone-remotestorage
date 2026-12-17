@@ -40,6 +40,16 @@ test-remote remote *args:
     tail -1 "$log"
     exit $rc
 
+# fstests against any RSilo image, e.g. a branch build:
+#   docker build -t rsilo:dev ../RSilo && just test-rsilo-image rsilo:dev
+test-rsilo-image image:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export RSILO_NAME=rclone-rs-rsilo-image RSILO_PORT=18013
+    trap './test/rsilo.sh stop' EXIT
+    eval "$(RSILO_IMAGE={{image}} ./test/rsilo.sh start | sed s/TESTREMOTESTORAGE/RSILOIMAGE/)"
+    just test-remote RSILOIMAGE:
+
 # Start armadietto and print RCLONE_CONFIG_* exports: eval "$(just server)"
 server:
     @./test/armadietto.sh start
