@@ -69,7 +69,7 @@ The form's checkboxes ask you to confirm you've searched the forum and issues. A
 - [x] **Test account.** The draft offers to *try* to arrange a dedicated 5apps account for integration.rclone.org, without promising one (decided 2026-11-02). Update it if you secure one. Superseded 2026-11-10: no test account needed (see "After filing").
 - [x] **RSilo as a Docker image.** The draft offers to package RSilo as an image for rclone's integration server, which may not have bun (decided 2026-11-02).
 - [x] **Maintainer.** Yes: the draft says you'll maintain the backend (decided 2026-11-02).
-- [ ] **Use in practice.** You may want some real-world mileage first (mount and sync against an account with live app data). The draft doesn't claim any beyond the test runs.
+- [x] **Use in practice.** Done 2026-12-17: the owner mounted Savr's live data on 5apps read-only (token obtained from a browser on another device and pasted in), after the scripted 5apps mount test passed.
 - [ ] **AI assistance.** rclone allows AI-assisted contributions, but you must understand every line and be able to answer review questions without the tool (CONTRIBUTING "AI-assisted contributions"). That applies to the PR, not this issue. The two comments that only made sense in this repo are gone (2026-11-09): the logger hack moved to `remotestorage_outoftree.go`, which the sync leaves out, and the spike-doc pointer in `auth.go` was dropped.
 - [x] `rclone version` output is in the draft (from the build used for `just test-all`).
 
