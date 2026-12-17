@@ -6,6 +6,10 @@ Test numbers were re-run 2026-11-02 (`just test-integration`: armadietto and RSi
 
 ## After filing
 
+### 2026-12-16: pull request opened
+
+Opened as [rclone/rclone#10647](https://github.com/rclone/rclone/pull/10647), ready for review, one commit (`e493a4c61`) on master `ef60470c5`. Body and pre-flight checklist: [upstream-pr.md](upstream-pr.md). Fixes go to the same branch (ncw asks for force-pushes, not new PRs). A short comment in early January tying it to v1.77 is the next nudge if there's no reply.
+
 ### Update 2026-12-16: waiting for agreement gains nothing
 
 Six weeks after our comment, #10236 still has no maintainer reply. We checked every new-backend PR opened since the template rule (2026-06-18), all 12 of them:

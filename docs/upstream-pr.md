@@ -1,6 +1,6 @@
-# Upstream pull request (draft)
+# Upstream pull request
 
-The body for the rclone/rclone pull request, from fork branch `jonocodes:rclone` `remotestorage` into `rclone:master`. Not opened yet: opening it is the project owner's call. It follows rclone's `.github/PULL_REQUEST_TEMPLATE.md` headings exactly. Background and the reasons for opening without a maintainer reply on #10236 are in [upstream-proposal.md](upstream-proposal.md).
+Opened 2026-12-16 as [rclone/rclone#10647](https://github.com/rclone/rclone/pull/10647) on fork commit `e493a4c61`, with the body below (the AI box ticked after the owner's read-through). The body for the rclone/rclone pull request, from fork branch `jonocodes:rclone` `remotestorage` into `rclone:master`. It follows rclone's `.github/PULL_REQUEST_TEMPLATE.md` headings exactly. Background and the reasons for opening without a maintainer reply on #10236 are in [upstream-proposal.md](upstream-proposal.md).
 
 Before opening:
 
@@ -65,7 +65,7 @@ I linked this implementation on the issue on 2026-11-10 and have kept it rebased
 | cmd/bisync | OK | OK |
 | vfs | OK | OK |
 
-`cmd/gitannex` is in `ignoretests`, as for the other self-starting servers. golangci-lint (linux, windows, darwin, freebsd, openbsd) is clean. `make quicktest` passes except for tests this change doesn't touch that fail on my machine either way (`backend/sftp` certificate parsing, and `cmd/selfupdate` getting a 404 for the beta build). `bin/test_backend_sizes.py remotestorage`: 0.078 MiB. The backend tests also passed against a real 5apps account (85 passed, 34 skipped).
+`cmd/gitannex` is in `ignoretests`, as for the other self-starting servers. golangci-lint (linux, windows, darwin, freebsd, openbsd) is clean. `make quicktest` passes except for tests this change doesn't touch that fail on my machine either way (`backend/sftp` certificate parsing, and `cmd/selfupdate` getting a 404 for the beta build). `bin/test_backend_sizes.py remotestorage`: 0.078 MiB. The backend tests also passed against a real 5apps account on an earlier revision (2026-11-10: 85 passed, 34 skipped).
 
 **Test account:** not needed. remoteStorage is an open protocol with self-hostable servers, so the backend is tested the same way as sftp, webdav and smb: `fstest/testserver/init.d/` starts two servers in Docker. `TestRemoteStorage` runs armadietto, the reference server (an older spec revision, draft -10), and `TestRemoteStorageRSilo` runs RSilo (a modern one, draft -27). Between them they cover both the old and new protocol behaviour. Each script creates a user and gets an access token by itself, so the integration server can run both without any credentials or external service.
 
