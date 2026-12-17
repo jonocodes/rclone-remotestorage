@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# RSilo (draft -22) offline server in Docker for TestRemoteStorageRSilo:.
+# RSilo (draft -27) offline server in Docker for TestRemoteStorageRSilo:.
 # Mints a *:rw token with RSilo's dev-token script inside the container.
 #
 #   RSILO_IMAGE  image to run, e.g. a local build of an RSilo branch
-#                (default: ghcr.io/jonocodes/rsilo:0.3.0)
+#                (default: ghcr.io/jonocodes/rsilo:0.4.1)
 
 set -e
 
 NAME=rclone-remotestorage-rsilo
 PORT=28643
-IMAGE=${RSILO_IMAGE:-ghcr.io/jonocodes/rsilo:0.3.0}
+IMAGE=${RSILO_IMAGE:-ghcr.io/jonocodes/rsilo:0.4.1}
 
 . $(dirname "$0")/docker.bash
 

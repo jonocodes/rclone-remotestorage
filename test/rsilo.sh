@@ -12,7 +12,7 @@
 # need that and publishes a port instead.
 set -euo pipefail
 
-IMAGE=${RSILO_IMAGE:-ghcr.io/jonocodes/rsilo:0.3.0}
+IMAGE=${RSILO_IMAGE:-ghcr.io/jonocodes/rsilo:0.4.1}
 NAME=${RSILO_NAME:-rclone-rs-rsilo-dev}
 PORT=${RSILO_PORT:-18012}
 BASE=http://localhost:$PORT

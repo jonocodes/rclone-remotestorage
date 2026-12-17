@@ -51,7 +51,7 @@ Posted 2026-11-10 as [#issuecomment-6787340801](https://github.com/rclone/rclone
 
 - **Fork:** [jonocodes/rclone](https://github.com/jonocodes/rclone), branch `remotestorage` off master, checked out at `../rclone`. `just upstream-sync` regenerates everything the PR adds from this repo (see the README's "How it is built"); `just upstream-test-all` runs `test_all` there for the result the PR must quote.
 - **Ports:** 28642 (armadietto) and 28643 (RSilo), the next free ones in rclone's 286xx range.
-- **RSilo:** runs from `ghcr.io/jonocodes/rsilo:0.3.0`, so the integration server needs only Docker, not bun.
+- **RSilo:** runs from `ghcr.io/jonocodes/rsilo:0.4.1` (draft -27; was 0.3.0, draft -22, when the #10236 comment was posted), so the integration server needs only Docker, not bun.
 - **`versionIntroduced`:** v1.77 (master is v1.77.0-DEV; kDrive and dosya took v1.76).
 
 ## Where to file

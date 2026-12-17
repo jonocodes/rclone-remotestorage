@@ -61,8 +61,8 @@ The integration suite runs against two local servers, started and stopped automa
 
 | Remote | Server | Covers |
 |---|---|---|
-| `TestRemoteStorage:` | armadietto (classic) in Docker | old-style server: draft -10, no Last-Modified, no Range, its listing-name quirks (`vendor = armadietto`) |
-| `TestRemoteStorageRSilo:` | [RSilo](https://github.com/jonocodes/RSilo) offline server in Docker (`ghcr.io/jonocodes/rsilo:0.3.0`, SQLite + a local directory) | modern server: draft -22, Last-Modified, HEAD with Content-Length, `206` byte ranges, spec-correct item names |
+| `TestRemoteStorage:` | armadietto (classic) in Docker (`armadietto-monolithic`, pinned by digest to the 2026-12-16 image) | old-style server: draft -10, no Last-Modified, no Range, its listing-name quirks (`vendor = armadietto`) |
+| `TestRemoteStorageRSilo:` | [RSilo](https://github.com/jonocodes/RSilo) offline server in Docker (`ghcr.io/jonocodes/rsilo:0.4.1`, SQLite + a local directory) | modern server: draft -27, Last-Modified, HEAD with Content-Length, `206` byte ranges, spec-correct item names |
 
 The RSilo image is pinned to a release so rclone's integration server tests against a fixed server. To test an RSilo branch, build it and point `RSILO_IMAGE` at the build: `docker build -t rsilo:dev ../RSilo && RSILO_IMAGE=rsilo:dev just test-integration`. The token comes from RSilo's `dev-token` script, run inside the container.
 
@@ -81,7 +81,7 @@ Tickets we've filed and are waiting on. `just upstream-status` shows their curre
 | Ticket | Filed | What it is | Remove when fixed |
 |---|---|---|---|
 | [remotestorage/armadietto#173](https://github.com/remotestorage/armadietto/issues/173) | 2026-10-19 | Classic server's folder listings return percent-encoded item names | name decoding under `vendor = armadietto` (`armadiettoName`) |
-| [remotestorage/armadietto#174](https://github.com/remotestorage/armadietto/issues/174) | 2026-10-19 | Classic server's HEAD omits Content-Length | `vendor = armadietto` skipping HEAD for metadata |
+| [remotestorage/armadietto#174](https://github.com/remotestorage/armadietto/issues/174) | 2026-10-19 | Classic server's HEAD omits Content-Length. Fixed in master 2026-12-13 ([#179](https://github.com/remotestorage/armadietto/pull/179)), not in a release yet | `vendor = armadietto` skipping HEAD for metadata, once a release ships the fix |
 | [rclone/rclone#10236](https://github.com/rclone/rclone/issues/10236) | 2026-11-02 | Proposal to add this backend to rclone, with four design questions | nothing on the issue: no maintainer has replied (our [comment](https://github.com/rclone/rclone/issues/10236#issuecomment-6787340801), 2026-11-10), and none replies to proposal issues lately. The branch ([jonocodes/rclone@remotestorage](https://github.com/jonocodes/rclone/tree/remotestorage)) is rebased on master and passes `test_all`; next is opening the PR, aiming for the v1.77 window (milestone due 2027-02-05). See docs/upstream-proposal.md |
 
 Done: RSilo's item names and Range support were fixed in [jonocodes/RSilo#41](https://github.com/jonocodes/RSilo/pull/41) (merged 2026-10-20), and its offline store's long names in [#50](https://github.com/jonocodes/RSilo/pull/50) (for [#49](https://github.com/jonocodes/RSilo/issues/49), merged 2026-11-02). SeaweedFS turning `\` into `/` in S3 keys ([seaweedfs/seaweedfs#11908](https://github.com/seaweedfs/seaweedfs/issues/11908)) was fixed by the opt-in `-s3.allowBackslashInKey` flag in [#11911](https://github.com/seaweedfs/seaweedfs/pull/11911), merged 2026-10-22. It shipped in 4.49 (2026-10-23). Once the 4.49 Docker image is published, RSilo's CI should move to it and add the flag. Not filed: 5apps answering 401 instead of 403 (probably not worth filing).
