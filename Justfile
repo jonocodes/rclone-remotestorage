@@ -77,6 +77,7 @@ upstream-status:
     done
 
 # rclone mount against armadietto and RSilo, or the servers named: writes, Content-Type on edits, renames, app edits (needs FUSE)
+# (or a configured remote, e.g. just test-mount rs5:rclone-test, in a throwaway subfolder)
 test-mount *servers="armadietto rsilo": build
     for s in {{servers}}; do ./test/mount-e2e.sh $s || exit 1; done
 

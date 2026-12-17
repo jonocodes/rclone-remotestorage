@@ -4,24 +4,44 @@
 # Content-Type, renames (which need the backend's Copy), app edits showing up
 # in the mount, and a read-only mount.
 #
-#   test/mount-e2e.sh [armadietto|rsilo]   (default armadietto)
+#   test/mount-e2e.sh [armadietto|rsilo|<remote:path>]   (default armadietto)
+#
+# With a configured remote, e.g. rs5:rclone-test (a 5apps account scoped to
+# that category), it works in a new folder under the path, using the remote's
+# own storage root and token for the app side, and purges that folder after.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SERVER=${1:-armadietto}
-case $SERVER in armadietto|rsilo) ;; *) echo "unknown server $SERVER" >&2; exit 2;; esac
+case $SERVER in armadietto|rsilo|*:*) ;; *) echo "unknown server $SERVER" >&2; exit 2;; esac
+RCLONE=$ROOT/rclone-remotestorage
+RUN=
 WORK=$(mktemp -d)
 M=$WORK/mnt
 MPID=
 cleanup() {
   if [ -n "$MPID" ]; then fusermount3 -u "$M" 2>/dev/null || true; wait "$MPID" 2>/dev/null || true; fi
-  "$ROOT/test/$SERVER.sh" stop
+  if [ -n "$RUN" ]; then "$RCLONE" purge "$REMOTE" 2>/dev/null || true; else "$ROOT/test/$SERVER.sh" stop; fi
   rm -rf "$WORK"
 }
 trap cleanup EXIT
-export RCLONE_CONFIG=$WORK/rclone.conf
-eval "$("$ROOT/test/$SERVER.sh" start)"
-R=$RCLONE_CONFIG_TESTREMOTESTORAGE_STORAGE_ROOT
-AUTH="Authorization: Bearer $RCLONE_CONFIG_TESTREMOTESTORAGE_TOKEN"
+if [[ $SERVER == *:* ]]; then
+  name=${SERVER%%:*} path=${SERVER#*:}
+  path=${path#/} path=${path%/}
+  conf=$("$RCLONE" config show "$name")
+  root=$(sed -n 's/^storage_root = //p' <<<"$conf")
+  token=$(sed -n 's/^token = //p' <<<"$conf")
+  [ -n "$root" ] && [ -n "$token" ] || { echo "remote $name has no storage_root or token" >&2; exit 1; }
+  RUN=rclone-mount-e2e-$(date +%s)-$RANDOM
+  REMOTE=$name:${path:+$path/}$RUN
+  R=${root%/}/${path:+$path/}$RUN
+  AUTH="Authorization: Bearer $token"
+else
+  export RCLONE_CONFIG=$WORK/rclone.conf
+  eval "$("$ROOT/test/$SERVER.sh" start)"
+  REMOTE=TestRemoteStorage:
+  R=$RCLONE_CONFIG_TESTREMOTESTORAGE_STORAGE_ROOT
+  AUTH="Authorization: Bearer $RCLONE_CONFIG_TESTREMOTESTORAGE_TOKEN"
+fi
 mkdir -p "$M"
 
 fail() { echo "FAIL: $*" >&2; [ -f "$WORK/mount.log" ] && grep -E 'ERROR' "$WORK/mount.log" | tail -5 >&2; exit 1; }
@@ -37,7 +57,7 @@ wait_for() {
 body_is() { [ "$(srv "$1")" = "$2" ]; }
 gone() { [ -z "$(curl -s -o /dev/null -w '%{http_code}' -H "$AUTH" "$R/$1" | grep -v 404)" ]; }
 mnt() {
-  "$ROOT/rclone-remotestorage" mount TestRemoteStorage: "$M" --dir-cache-time 2s --vfs-write-back 1s \
+  "$RCLONE" mount "$REMOTE" "$M" --dir-cache-time 2s --vfs-write-back 1s \
     -vv --log-file "$WORK/mount.log" "$@" &
   MPID=$!
   for _ in $(seq 40); do mountpoint -q "$M" && return; sleep 0.25; done

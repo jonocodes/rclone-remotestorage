@@ -2,7 +2,7 @@
 
 A generic [rclone](https://rclone.org) backend for the [remoteStorage](https://remotestorage.io) protocol ([draft-dejong-remotestorage](https://datatracker.ietf.org/doc/draft-dejong-remotestorage/)). It targets the servers maintained today: 5apps (hosted), armadietto and RSilo, all tested. Other spec-compliant servers should work but are untested. php-remote-storage and mysteryshack are no longer maintained and aren't targeted. The end goal is `rclone mount` of a remoteStorage account as a local drive.
 
-Status: early. Browser login, read, write, list, delete and `rclone mount` work. rclone's fstests integration suite passes against armadietto and RSilo (automated, Docker) and against a real 5apps account (manual run, 2026-11-10). Login and mount are tested end to end against armadietto and RSilo, and login was used for real against 5apps.
+Status: early. Browser login, read, write, list, delete and `rclone mount` work. rclone's fstests integration suite passes against armadietto and RSilo (automated, Docker) and against a real 5apps account (manual run, 2026-12-16). Login and mount are tested end to end against armadietto and RSilo, mount also against 5apps, and login was used for real against 5apps.
 
 ## How it is built
 
@@ -50,6 +50,7 @@ just test               # unit tests against an in-process fake server
 just test-integration   # rclone's fstests suite against armadietto and RSilo; starts/stops both itself
 just test-login         # end-to-end browser login (config create -> consent -> headless Chromium), armadietto and RSilo
 just test-mount         # rclone mount, armadietto and RSilo: writes, renames, Content-Type, app edits (needs FUSE)
+just test-mount rs5:rclone-test  # the same against a configured remote, in a throwaway subfolder
 just test-all           # rclone's full test_all matrix, with the backend exported into a clean rclone checkout at the go.mod version
 just upstream-sync      # export the backend, test servers and docs into the rclone fork (../rclone)
 just upstream-test-all  # upstream-sync, then the test_all matrix in the fork at rclone master: the run the PR quotes
@@ -113,7 +114,7 @@ Log in to a scratch scope (the remote lands in `./rclone.conf`), then point the 
 just test-remote rs5:rclone-test
 ```
 
-It works in a random subfolder and removes it afterwards. Last run against 5apps (2026-11-10, after the code-review fixes): 85 passed, 0 failed, 34 skipped, in 76s. That is one fewer pass than the local servers because `FsRootCannotChangeHost` skips itself when the remote has a path (`rs5:rclone-test`). WebFinger discovery against 5apps over https was checked the same day with a non-interactive `config create` that stops before the browser step.
+It works in a random subfolder and removes it afterwards. Last run against 5apps (2026-12-16, on the PR commit): 85 passed, 0 failed, 34 skipped, in 87s. `just test-mount rs5:rclone-test` passed against it the same day (48s): writes, Content-Type kept, renames, app edits visible, read-only. That is one fewer pass than the local servers because `FsRootCannotChangeHost` skips itself when the remote has a path (`rs5:rclone-test`). WebFinger discovery against 5apps over https was checked the same day with a non-interactive `config create` that stops before the browser step.
 
 ## License
 
