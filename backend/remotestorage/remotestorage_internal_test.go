@@ -8,11 +8,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config/configmap"
 	"github.com/rclone/rclone/fs/fserrors"
-	"github.com/rclone/rclone/fs/hash"
+	"github.com/rclone/rclone/fs/object"
 	"github.com/rclone/rclone/fs/operations"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -104,13 +105,14 @@ func TestListEmptyIsDirNotFound(t *testing.T) {
 	assert.ErrorIs(t, f.Rmdir(context.Background(), "made"), fs.ErrorDirNotFound)
 }
 
-// A token's scope names categories, so the storage root and categories exist
-// even when empty; any deeper root must be found like any other folder
+// An empty folder can't be told from a missing one. The storage root always
+// exists, but anything below it must be found: a mistyped source which
+// listed as empty would have "rclone sync" delete the whole destination.
 func TestListEmptyRoot(t *testing.T) {
 	for root, exists := range map[string]bool{
 		"":                 true,
-		"documents":        true,
-		"public/documents": true,
+		"documents":        false,
+		"public/documents": false,
 		"documents/sub":    false,
 		"a/b/notfound":     false,
 	} {
@@ -126,6 +128,7 @@ func TestListEmptyRoot(t *testing.T) {
 		_, err = g.List(context.Background(), "")
 		if exists {
 			assert.NoError(t, err, root)
+			assert.NoError(t, g.Rmdir(context.Background(), ""), root)
 		} else {
 			assert.ErrorIs(t, err, fs.ErrorDirNotFound, root)
 		}
@@ -162,7 +165,7 @@ func TestConditionalWriteConflict(t *testing.T) {
 		w.WriteHeader(http.StatusPreconditionFailed)
 	}, nil)
 	o := &Object{fs: f, remote: "doc", hasMetaData: true, size: 1, etag: "old"}
-	src := &fakeInfo{remote: "doc", size: 3}
+	src := srcInfo("doc", 3, "")
 	err := o.Update(context.Background(), strings.NewReader("new"), src)
 	require.Error(t, err)
 	assert.True(t, fserrors.IsNoRetryError(err), "412 must not be retried")
@@ -170,25 +173,89 @@ func TestConditionalWriteConflict(t *testing.T) {
 	assert.Equal(t, http.StatusPreconditionFailed, statusCode(err))
 }
 
+// A lost response makes rclone retry a DELETE which already worked. Servers
+// answer a conditional DELETE of a missing document with 412, not 404, so
+// only a look tells that apart from a document changed by an app.
 func TestRemoveRetryAfterDelete(t *testing.T) {
-	deletes := 0
-	f := newTestFs(t, func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, http.MethodDelete, r.Method)
-		deletes++
-		if deletes == 1 {
-			// deleted, but the response was lost
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}, nil)
-	o := &Object{fs: f, remote: "doc", hasMetaData: true, size: 1, etag: "old"}
-	require.NoError(t, o.Remove(context.Background()))
-	assert.Equal(t, 2, deletes)
+	ctx := context.Background()
+	for _, conditional := range []string{"true", "false"} {
+		docs := map[string]*memDoc{"doc": {"body", "text/plain", "e1"}}
+		mem := memServer(t, docs)
+		loseResponse := true
+		f := newTestFs(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodDelete && loseResponse {
+				loseResponse = false
+				mem(httptest.NewRecorder(), r)
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			mem(w, r)
+		}, configmap.Simple{"conditional_writes": conditional})
+		o, err := f.NewObject(ctx, "doc")
+		require.NoError(t, err)
+		require.NoError(t, o.Remove(ctx), conditional)
+		assert.NotContains(t, docs, "doc")
 
-	// without a retry a 404 still means the object wasn't there
-	deletes = 1
-	assert.ErrorIs(t, o.Remove(context.Background()), fs.ErrorObjectNotFound)
+		// without a retry a missing document is reported as such
+		assert.ErrorIs(t, o.Remove(ctx), fs.ErrorObjectNotFound, conditional)
+	}
+}
+
+// A document changed since it was read is not removed
+func TestRemoveConflict(t *testing.T) {
+	ctx := context.Background()
+	docs := map[string]*memDoc{"doc": {"body", "text/plain", "e1"}}
+	f := newTestFs(t, memServer(t, docs), nil)
+	o, err := f.NewObject(ctx, "doc")
+	require.NoError(t, err)
+	docs["doc"] = &memDoc{"theirs", "text/plain", "e2"}
+	err = o.Remove(ctx)
+	assert.ErrorContains(t, err, "conflict")
+	assert.Equal(t, http.StatusPreconditionFailed, statusCode(err))
+	assert.Contains(t, docs, "doc")
+}
+
+// If looking for an existing document fails, a type guessed from the name
+// could replace the app's, so nothing is uploaded
+func TestPutFailsIfExistingTypeUnknown(t *testing.T) {
+	f := newTestFs(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodHead, r.Method, "nothing may be uploaded")
+		w.WriteHeader(http.StatusBadRequest)
+	}, nil)
+	_, err := f.Put(context.Background(), strings.NewReader("new"), srcInfo("d/note", 3, ""))
+	assert.Equal(t, http.StatusBadRequest, statusCode(err))
+}
+
+// Skipping can't find the end of a document whose size neither the listing
+// nor the response gives
+func TestOpenIgnoredRangeUnknownSize(t *testing.T) {
+	chunked := false
+	f := newTestFs(t, func(w http.ResponseWriter, r *http.Request) {
+		if chunked {
+			w.(http.Flusher).Flush() // no Content-Length
+		}
+		_, _ = io.WriteString(w, "0123456789") // ignores Range
+	}, nil)
+	o := &Object{fs: f, remote: "doc", hasMetaData: true, size: -1}
+	read := func(opt fs.OpenOption) (string, error) {
+		rc, err := o.Open(context.Background(), opt)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = rc.Close() }()
+		b, err := io.ReadAll(rc)
+		return string(b), err
+	}
+	got, err := read(&fs.RangeOption{Start: -1, End: 3})
+	require.NoError(t, err)
+	assert.Equal(t, "789", got, "size from Content-Length")
+
+	chunked = true
+	_, err = read(&fs.RangeOption{Start: -1, End: 3})
+	assert.ErrorIs(t, err, fs.ErrorRangeIgnored)
+	got, err = read(&fs.RangeOption{Start: 2, End: 4})
+	require.NoError(t, err)
+	assert.Equal(t, "234", got)
 }
 
 func TestConditionalWritesOff(t *testing.T) {
@@ -204,7 +271,7 @@ func TestConditionalWritesOff(t *testing.T) {
 		}
 	}, configmap.Simple{"conditional_writes": "false"})
 	o := &Object{fs: f, remote: "doc.json", hasMetaData: true, size: 1, etag: "old"}
-	err := o.Update(context.Background(), strings.NewReader("new"), &fakeInfo{remote: "doc.json", size: 3})
+	err := o.Update(context.Background(), strings.NewReader("new"), srcInfo("doc.json", 3, ""))
 	require.NoError(t, err)
 	assert.Equal(t, "new", o.etag)
 	assert.Equal(t, int64(3), o.size)
@@ -219,10 +286,10 @@ func TestUpdateKeepsContentType(t *testing.T) {
 		src  fs.ObjectInfo
 		want string
 	}{
-		{"guess from name", &fakeInfo{remote: "note", size: 3}, "application/json; charset=UTF-8"},
-		{"source has a type", &fakeMimeInfo{fakeInfo{remote: "note", size: 3}, "text/plain"}, "text/plain"},
+		{"guess from name", srcInfo("note", 3, ""), "application/json; charset=UTF-8"},
+		{"source has a type", srcInfo("note", 3, "text/plain"), "text/plain"},
 		// an editor's temp file renamed over the document got a guessed type
-		{"source type unknown", &fakeMimeInfo{fakeInfo{remote: "note", size: 3}, "application/octet-stream"}, "application/json; charset=UTF-8"},
+		{"source type unknown", srcInfo("note", 3, "application/octet-stream"), "application/json; charset=UTF-8"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newTestFs(t, func(w http.ResponseWriter, r *http.Request) {
@@ -268,6 +335,9 @@ func memServer(t *testing.T, docs map[string]*memDoc) http.HandlerFunc {
 				return
 			}
 			if r.Method == http.MethodDelete {
+				if d == nil {
+					w.WriteHeader(http.StatusNotFound)
+				}
 				delete(docs, p)
 				return
 			}
@@ -330,32 +400,16 @@ func TestPutKeepsExistingContentType(t *testing.T) {
 		"d/fresh":    "application/octet-stream",
 		"d/text.txt": "text/plain; charset=utf-8",
 	} {
-		_, err := f.Put(ctx, strings.NewReader("new"), &fakeInfo{remote: remote, size: 3})
+		_, err := f.Put(ctx, strings.NewReader("new"), srcInfo(remote, 3, ""))
 		require.NoError(t, err, remote)
 		assert.Equal(t, want, docs[remote].contentType, remote)
 	}
 }
 
-// fakeMimeInfo is a fakeInfo whose source knows its type
-type fakeMimeInfo struct {
-	fakeInfo
-	mimeType string
+// srcInfo is the source of an upload; mimeType is "" if it doesn't know one
+func srcInfo(remote string, size int64, mimeType string) fs.ObjectInfo {
+	return object.NewStaticObjectInfo(remote, time.Time{}, size, true, nil, nil).WithMimeType(mimeType)
 }
-
-func (i *fakeMimeInfo) MimeType(context.Context) string { return i.mimeType }
-
-// fakeInfo is a minimal fs.ObjectInfo for uploads
-type fakeInfo struct {
-	fs.ObjectInfo
-	remote string
-	size   int64
-}
-
-func (i *fakeInfo) Remote() string                                  { return i.remote }
-func (i *fakeInfo) Size() int64                                     { return i.size }
-func (i *fakeInfo) Fs() fs.Info                                     { return nil }
-func (i *fakeInfo) String() string                                  { return i.remote }
-func (i *fakeInfo) Hash(context.Context, hash.Type) (string, error) { return "", nil }
 
 func TestLenientUnescape(t *testing.T) {
 	for in, want := range map[string]string{

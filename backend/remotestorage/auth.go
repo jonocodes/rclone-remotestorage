@@ -27,10 +27,15 @@ const (
 	// WebFinger link properties (draft-dejong-remotestorage §10)
 	propVersion  = "http://remotestorage.io/spec/version"
 	propImplicit = "http://tools.ietf.org/html/rfc6749#section-4.2"
-	// loopbackPort is the port rclone's oauthutil uses for its redirect
-	loopbackPort = 53682
 	loginTimeout = 5 * time.Minute
 )
+
+// loginAddr is where the browser login listens: the port rclone's oauthutil
+// uses for its redirect (tests listen on any free port instead)
+var loginAddr = "127.0.0.1:53682"
+
+// errWrongState is for a posted fragment which doesn't answer this login
+var errWrongState = errors.New("authorization response has the wrong state")
 
 // discovery is what WebFinger tells us about an account
 type discovery struct {
@@ -108,11 +113,29 @@ func parseLinks(links []api.Link) (*discovery, error) {
 				break
 			}
 		}
-		if d.StorageRoot != "" && d.AuthURL != "" {
-			return d, nil
+		if d.StorageRoot == "" || d.AuthURL == "" {
+			continue
 		}
+		if err := checkSecureURL("storage root", d.StorageRoot); err != nil {
+			return nil, err
+		}
+		if err := checkSecureURL("OAuth endpoint", d.AuthURL); err != nil {
+			return nil, err
+		}
+		return d, nil
 	}
 	return nil, errors.New("webfinger: no remoteStorage link with a storage root and an OAuth endpoint")
+}
+
+// checkSecureURL checks that a URL found with WebFinger is https, or http on
+// this machine (local test servers): the token goes to the storage root, the
+// password to the OAuth endpoint, and that one is handed to the OS to open
+func checkSecureURL(what, rawURL string) error {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && (u.Scheme != "http" || !isLoopbackHost(u.Host))) {
+		return fmt.Errorf("webfinger: %s %q must be an https URL", what, rawURL)
+	}
+	return nil
 }
 
 // loginPage runs in the browser at the redirect URI. The token arrives in
@@ -132,8 +155,7 @@ type grantResult struct {
 
 // loginRequest is a pending browser login
 type loginRequest struct {
-	// AuthURL is the URL the user must open
-	AuthURL string
+	authURL string // the URL the user must open
 	result  chan grantResult
 	srv     *http.Server
 }
@@ -142,12 +164,15 @@ type loginRequest struct {
 // to open. client_id is the listener's origin and redirect_uri that origin
 // plus "/" (same origin, no query: php-remote-storage and RSilo require it).
 func startLogin(authURL, scope string) (*loginRequest, error) {
+	// auth_url can be set by hand, and is handed to the OS to open
+	if u, err := url.Parse(authURL); err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, fmt.Errorf("auth_url %q must be an http(s) URL", authURL)
+	}
 	// No fallback to another port: the origin is the client_id, so the
 	// server would treat a login from another port as a different app
-	addr := fmt.Sprintf("127.0.0.1:%d", loopbackPort)
-	ln, err := net.Listen("tcp", addr)
+	ln, err := net.Listen("tcp", loginAddr)
 	if err != nil {
-		return nil, fmt.Errorf("failed to start login listener on %s (is another rclone login running?): %w", addr, err)
+		return nil, fmt.Errorf("failed to start login listener on %s (is another rclone login running?): %w", loginAddr, err)
 	}
 	origin := "http://" + ln.Addr().String()
 	stateBytes := make([]byte, 16)
@@ -167,6 +192,12 @@ func startLogin(authURL, scope string) (*loginRequest, error) {
 	mux.HandleFunc("POST /fragment", func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 16<<10))
 		g := parseFragment(string(body), state)
+		if g.err == errWrongState {
+			// Any web page can post here, so this isn't the end of the login
+			fs.Logf(nil, "Ignoring an authorization response with the wrong state")
+			http.Error(w, g.err.Error(), http.StatusBadRequest)
+			return
+		}
 		if g.err != nil {
 			http.Error(w, g.err.Error(), http.StatusBadRequest)
 		} else {
@@ -191,20 +222,19 @@ func startLogin(authURL, scope string) (*loginRequest, error) {
 	if strings.Contains(authURL, "?") {
 		sep = "&"
 	}
-	lr.AuthURL = authURL + sep + q.Encode()
+	lr.authURL = authURL + sep + q.Encode()
 	return lr, nil
 }
 
-// parseFragment checks the redirect fragment posted back by loginPage
+// parseFragment checks the redirect fragment posted back by loginPage. One
+// without this login's state is errWrongState whatever else it says.
 func parseFragment(fragment, wantState string) grantResult {
 	v, err := url.ParseQuery(fragment)
 	switch {
-	case err != nil:
-		return grantResult{err: fmt.Errorf("bad authorization response: %w", err)}
+	case err != nil || v.Get("state") != wantState:
+		return grantResult{err: errWrongState}
 	case v.Get("error") != "":
 		return grantResult{err: fmt.Errorf("server refused authorization: %s %s", v.Get("error"), v.Get("error_description"))}
-	case v.Get("state") != wantState:
-		return grantResult{err: errors.New("authorization response has the wrong state")}
 	case v.Get("access_token") == "":
 		return grantResult{err: errors.New("authorization response has no access_token")}
 	}
@@ -231,12 +261,12 @@ func login(ctx context.Context, authURL, scope string, openBrowser bool) (string
 		return "", err
 	}
 	if openBrowser {
-		fs.Logf(nil, "If your browser doesn't open automatically go to the following link: %s", lr.AuthURL)
-		if err := openURL(lr.AuthURL); err != nil {
+		fs.Logf(nil, "If your browser doesn't open automatically go to the following link: %s", lr.authURL)
+		if err := openURL(lr.authURL); err != nil {
 			fs.Logf(nil, "Failed to open browser automatically (%v) - please go to the link above", err)
 		}
 	} else {
-		fs.Logf(nil, "Please go to the following link: %s", lr.AuthURL)
+		fs.Logf(nil, "Please go to the following link: %s", lr.authURL)
 	}
 	fs.Logf(nil, "Log in and authorize rclone for access")
 	fs.Logf(nil, "Waiting for the browser...")

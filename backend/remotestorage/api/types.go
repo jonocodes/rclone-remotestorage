@@ -51,7 +51,7 @@ type Error struct {
 func (e *Error) Error() string {
 	msg := strings.TrimSpace(e.Message)
 	if len(msg) > 200 {
-		msg = msg[:200] + "…"
+		msg = strings.ToValidUTF8(msg[:200], "") + "..."
 	}
 	if msg == "" {
 		return fmt.Sprintf("%s %s: %s", e.Method, e.Path, e.Status)

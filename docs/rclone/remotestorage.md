@@ -99,9 +99,9 @@ y/e/d> y
 The server shows a consent page listing the access rclone asks for.
 Once you allow it, the browser hands the token to rclone on a local
 listener at `http://127.0.0.1:53682/`, which may require you to
-unblock it if you are using a host firewall. If that port is in use, for example by
-another rclone login, the login fails rather than use another port,
-because the server identifies rclone by that address.
+unblock it if you are using a host firewall. If that port is in use,
+for example by another rclone login, the login fails rather than use
+another port, because the server identifies rclone by that address.
 
 remoteStorage servers only offer the OAuth implicit grant, so tokens
 can't be refreshed. When a token expires or is revoked, log in again
@@ -138,6 +138,11 @@ back. See the [remote setup docs](/remote_setup/) for more on this.
 You can also paste a bearer token at that prompt instead, if you
 already have one for the account.
 
+rclone only accepts `https` addresses from WebFinger, so that neither
+your password nor the token is sent unencrypted (plain `http` is accepted
+for a server on the same machine). If your server announces `http`
+addresses, fix its configuration or configure the remote by hand.
+
 To configure a remote without WebFinger or a browser at all, leave
 `user_address` empty and give the storage root and token directly:
 
@@ -157,8 +162,9 @@ only (and its `public/` counterpart). This is a good idea when trying
 rclone on an account which holds data your apps depend on.
 
 With a category scope, use paths inside that category, e.g.
-`remote:documents/notes`. Anything outside it fails with a "path is
-outside the token's scope" error.
+`remote:documents/notes`. Anything outside it fails with an error saying
+that the path is outside the token's scope or, on servers such as 5apps,
+that the token was rejected.
 
 ### Modification times and hashes
 
@@ -212,6 +218,11 @@ remoteStorage folders only exist while they contain documents, so
 empty directories can't be stored. `rclone mkdir` succeeds, but the
 directory only appears on the server once something is written inside
 it.
+
+For the same reason rclone can't tell an empty folder from a missing
+one. Listing either gives a "directory not found" error, even for a
+category your token covers which has no documents yet. Copying or
+syncing into such a folder works as usual.
 
 ### Server-side copy and move
 
@@ -355,7 +366,7 @@ Properties:
 - Default:     "other"
 - Examples:
   - "other"
-    - Spec-compliant server (5apps, RSilo, …)
+    - Spec-compliant server (5apps, RSilo and others)
   - "armadietto"
     - armadietto: folder listing keys come back percent-encoded
 
@@ -424,4 +435,4 @@ or on local disk. It needs no special options.
 
 Other servers implementing draft-dejong-remotestorage should work with
 the default options. rclone has been tested against servers speaking
-versions 10 (armadietto), 13 (5apps) and 22 (RSilo) of the draft.
+versions 10 (armadietto), 13 (5apps) and 27 (RSilo) of the draft.

@@ -10,6 +10,7 @@ package remotestorage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -37,12 +38,10 @@ func Config(ctx context.Context, name string, m configmap.Mapper, in fs.ConfigIn
 		switch {
 		case authorizing != "":
 			return fs.ConfigGoto("address")
-		case token != "" && address == "":
-			// Configured by hand (storage_root + token). Default to keeping
-			// the token so a non-interactive "config create" doesn't ask for one.
-			return fs.ConfigConfirm("replace", false, "config_refresh_token", "Token already configured - replace it?")
 		case token != "":
-			return fs.ConfigConfirm("replace", true, "config_refresh_token", "Token already configured - replace it?")
+			// A remote configured by hand (no address) defaults to keeping the
+			// token so a non-interactive "config create" doesn't ask for one
+			return fs.ConfigConfirm("replace", address != "", "config_refresh_token", "Token already configured - replace it?")
 		}
 		return fs.ConfigGoto("address")
 
@@ -55,7 +54,9 @@ func Config(ctx context.Context, name string, m configmap.Mapper, in fs.ConfigIn
 	case "address":
 		if address == "" {
 			if authorizing != "" {
-				return fs.ConfigInput("address-result", "user_address", "Your remoteStorage address, like alice@5apps.com")
+				// "rclone authorize" takes every answer from its argument, so
+				// there is nobody to ask
+				return nil, errors.New("no remoteStorage address given: run \"rclone authorize\" with the text that \"rclone config\" shows on the machine being set up")
 			}
 			return fs.ConfigGoto("manual")
 		}
@@ -71,10 +72,6 @@ func Config(ctx context.Context, name string, m configmap.Mapper, in fs.ConfigIn
 		}
 		return fs.ConfigConfirm("islocal", true, "config_is_local", "Use web browser to automatically authenticate rclone with remote?\n * Say Y if the machine running rclone has a web browser you can use\n * Say N if running rclone on a (remote) machine without web browser access\nIf not sure try Y. If Y failed, try N.\n")
 
-	case "address-result":
-		m.Set("user_address", strings.TrimSpace(in.Result))
-		return fs.ConfigGoto("address")
-
 	case "islocal":
 		if in.Result == "true" {
 			return fs.ConfigGoto("login")
@@ -83,7 +80,7 @@ func Config(ctx context.Context, name string, m configmap.Mapper, in fs.ConfigIn
 		if err != nil {
 			return nil, err
 		}
-		return fs.ConfigInput("authorize-result", "config_token", fmt.Sprintf(`For this to work, you will need rclone with the remotestorage backend on a
+		return configInputSensitive("authorize-result", "config_token", fmt.Sprintf(`For this to work, you will need rclone with the remotestorage backend on a
 machine that has a web browser available. Execute the following there:
 
 	rclone authorize "remotestorage" %q
@@ -124,7 +121,7 @@ Then paste the result. Alternatively paste a bearer token for %s.
 		return fs.ConfigGoto("manual-token")
 
 	case "manual-token":
-		return fs.ConfigInput("manual-token-result", "token", "OAuth bearer token")
+		return configInputSensitive("manual-token-result", "token", "OAuth bearer token")
 
 	case "manual-token-result":
 		m.Set("token", strings.TrimSpace(in.Result))

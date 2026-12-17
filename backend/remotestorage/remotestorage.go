@@ -99,7 +99,7 @@ losing the app's write.`,
 			Help: `Server software, to work around its known quirks.`,
 			Examples: []fs.OptionExample{{
 				Value: "other",
-				Help:  "Spec-compliant server (5apps, RSilo, …)",
+				Help:  "Spec-compliant server (5apps, RSilo and others)",
 			}, {
 				Value: "armadietto",
 				Help:  "armadietto: folder listing keys come back percent-encoded",
@@ -171,24 +171,10 @@ func (f *Fs) Features() *fs.Features { return f.features }
 
 // escapePath percent-encodes everything except unreserved characters and /.
 //
-// This is stricter than RFC 3986 (it encodes "~" too) because armadietto
+// It encodes "~" too, which RFC 3986 leaves alone, because armadietto
 // validates raw request paths against /^\/([a-z0-9%.\-_]+\/?)*$/i.
 func escapePath(p string) string {
-	const hex = "0123456789ABCDEF"
-	var b strings.Builder
-	for i := 0; i < len(p); i++ {
-		c := p[i]
-		switch {
-		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9',
-			c == '-', c == '.', c == '_', c == '/':
-			b.WriteByte(c)
-		default:
-			b.WriteByte('%')
-			b.WriteByte(hex[c>>4])
-			b.WriteByte(hex[c&15])
-		}
-	}
-	return b.String()
+	return strings.ReplaceAll(rest.URLPathEscapeAll(p), "~", "%7E")
 }
 
 // lenientUnescape decodes valid %XX sequences for which shouldDecode returns
@@ -265,7 +251,7 @@ var retryErrorCodes = []int{
 
 // shouldRetry returns a boolean as to whether this resp and err deserve to be
 // retried. It returns the err as a convenience.
-func (f *Fs) shouldRetry(ctx context.Context, resp *http.Response, err error) (bool, error) {
+func shouldRetry(ctx context.Context, resp *http.Response, err error) (bool, error) {
 	if fserrors.ContextError(ctx, &err) {
 		return false, err
 	}
@@ -343,9 +329,8 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 	f.srv.SetHeader("Authorization", "Bearer "+opt.Token)
 	f.setQuirks(opt.Vendor)
 	f.features = (&fs.Features{
-		CanHaveEmptyDirectories: false,
-		ReadMimeType:            true,
-		WriteMimeType:           true,
+		ReadMimeType:  true,
+		WriteMimeType: true,
 	}).Fill(ctx, f)
 
 	if root != "" && !rootIsDir {
@@ -423,11 +408,8 @@ func (f *Fs) isKnownDir(dir string) bool {
 	return known
 }
 
-// isCategory reports whether dir, relative to the storage root, is the root
-// itself or a category ("documents", "public/documents"): what scopes name
-func isCategory(dir string) bool {
-	return !strings.Contains(strings.TrimPrefix(dir, "public/"), "/")
-}
+// isStorageRoot reports whether dir is the storage root, which always exists
+func (f *Fs) isStorageRoot(dir string) bool { return f.root == "" && dir == "" }
 
 // parentDir returns the folder containing dir, "" for the storage root
 func parentDir(dir string) string {
@@ -461,7 +443,7 @@ func (f *Fs) readDir(ctx context.Context, dir string) (*api.Listing, error) {
 	err := f.pacer.Call(func() (bool, error) {
 		var err error
 		resp, err = f.srv.CallJSON(ctx, &opts, nil, &listing)
-		return f.shouldRetry(ctx, resp, err)
+		return shouldRetry(ctx, resp, err)
 	})
 	if err != nil {
 		if statusCode(err) == http.StatusNotFound {
@@ -487,13 +469,17 @@ func (f *Fs) readDir(ctx context.Context, dir string) (*api.Listing, error) {
 	return &listing, nil
 }
 
-// List the objects and directories in dir into entries
+// List the objects and directories in dir into entries. The entries can be
+// returned in any order but should be for a complete directory.
+//
+// dir should be "" to list the root, and should not have trailing slashes.
+//
+// This should return ErrorDirNotFound if the directory isn't found.
 func (f *Fs) List(ctx context.Context, dir string) (entries fs.DirEntries, err error) {
 	listing, err := f.readDir(ctx, dir)
-	if errors.Is(err, fs.ErrorDirNotFound) && ((dir == "" && isCategory(f.root)) || f.isKnownDir(dir)) {
-		// an empty folder can't be told from a missing one, so a remote whose
-		// root is the storage root or a category exists (e.g. an empty category
-		// the token is scoped to)
+	if errors.Is(err, fs.ErrorDirNotFound) && (f.isStorageRoot(dir) || f.isKnownDir(dir)) {
+		// an empty folder can't be told from a missing one, so only the storage
+		// root and folders this process made or saw are taken to exist
 		return nil, nil
 	}
 	if err != nil {
@@ -512,7 +498,7 @@ func (f *Fs) List(ctx context.Context, dir string) (entries fs.DirEntries, err e
 			continue
 		}
 		o := &Object{fs: f, remote: remote}
-		o.setMetaDataFromItem(&item)
+		o.setMetaData(&item)
 		entries = append(entries, o)
 	}
 	return entries, nil
@@ -547,7 +533,7 @@ func (f *Fs) Rmdir(ctx context.Context, dir string) error {
 	if !errors.Is(err, fs.ErrorDirNotFound) {
 		return err
 	}
-	if !f.forgetDir(dir) {
+	if !f.forgetDir(dir) && !f.isStorageRoot(dir) {
 		return fs.ErrorDirNotFound
 	}
 	return nil
@@ -597,26 +583,21 @@ func unquoteETag(etag string) string {
 	return strings.Trim(strings.TrimPrefix(strings.TrimSpace(etag), "W/"), `"`)
 }
 
-// setMetaData sets the metadata from a listing item or HEAD response. A
-// missing or unparsable lastModified leaves the modtime unknown.
-func (o *Object) setMetaData(etag, mimeType string, size int64, lastModified string) {
+// setMetaData sets the metadata from info: a folder listing item, or the
+// same made from the headers of a HEAD response. A missing or unparsable
+// Last-Modified leaves the modtime unknown.
+func (o *Object) setMetaData(info *api.Item) {
 	o.hasMetaData = true
-	o.etag = unquoteETag(etag)
-	o.mimeType = mimeType
-	o.size = size
+	o.etag = unquoteETag(info.ETag)
+	o.mimeType = info.ContentType
+	o.size = -1
+	if info.ContentLength != nil {
+		o.size = *info.ContentLength
+	}
 	o.modTime = time.Time{}
-	if t, err := http.ParseTime(lastModified); err == nil {
+	if t, err := http.ParseTime(info.LastModified); err == nil {
 		o.modTime = t
 	}
-}
-
-// setMetaDataFromItem sets the metadata from a folder listing item
-func (o *Object) setMetaDataFromItem(item *api.Item) {
-	size := int64(-1)
-	if item.ContentLength != nil {
-		size = *item.ContentLength
-	}
-	o.setMetaData(item.ETag, item.ContentType, size, item.LastModified)
 }
 
 // readMetaData fetches the document's metadata with HEAD, falling back to
@@ -633,13 +614,19 @@ func (o *Object) readMetaData(ctx context.Context) error {
 	err := o.fs.pacer.Call(func() (bool, error) {
 		var err error
 		resp, err = o.fs.srv.Call(ctx, &opts)
-		return o.fs.shouldRetry(ctx, resp, err)
+		return shouldRetry(ctx, resp, err)
 	})
 	switch code := statusCode(err); {
 	case err == nil && resp.ContentLength >= 0:
-		o.setMetaData(resp.Header.Get("ETag"), resp.Header.Get("Content-Type"), resp.ContentLength, resp.Header.Get("Last-Modified"))
+		o.setMetaData(&api.Item{
+			ETag:          resp.Header.Get("ETag"),
+			ContentType:   resp.Header.Get("Content-Type"),
+			ContentLength: &resp.ContentLength,
+			LastModified:  resp.Header.Get("Last-Modified"),
+		})
 		return nil
 	case code == http.StatusNotFound || code == http.StatusConflict:
+		// 409: an ancestor of the path is a document, so nothing can be here
 		return fs.ErrorObjectNotFound
 	case err != nil && code != http.StatusMethodNotAllowed && code != http.StatusNotImplemented:
 		return err
@@ -659,7 +646,7 @@ func (o *Object) readMetaDataFromParent(ctx context.Context) error {
 	}
 	name := o.fs.opt.Enc.FromStandardName(leaf)
 	if item, ok := listing.Items[name]; ok {
-		o.setMetaDataFromItem(&item)
+		o.setMetaData(&item)
 		return nil
 	}
 	if _, ok := listing.Items[name+"/"]; ok {
@@ -692,25 +679,20 @@ func (o *Object) MimeType(ctx context.Context) string { return o.mimeType }
 // ignores the Range header has the unwanted bytes discarded here.
 func (o *Object) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadCloser, error) {
 	fs.FixRangeOption(options, o.size)
-	var offset, limit int64 = 0, -1
-	for _, option := range options {
-		switch x := option.(type) {
-		case *fs.RangeOption:
-			offset, limit = x.Decode(o.size)
-		case *fs.SeekOption:
-			offset, limit = x.Offset, -1
-		default:
-			if option.Mandatory() {
-				fs.Logf(o, "Unsupported mandatory option: %v", option)
-			}
-		}
-	}
 	opts := rest.Opts{Method: "GET", Path: o.fs.filePath(o.remote), Options: options}
 	var resp *http.Response
+	var rangeErr error
 	err := o.fs.pacer.Call(func() (bool, error) {
 		var err error
 		resp, err = o.fs.srv.Call(ctx, &opts)
-		return o.fs.shouldRetry(ctx, resp, err)
+		if err == nil {
+			rangeErr = rest.CheckContentRange(resp, options, o.size)
+			if rangeErr != nil && !errors.Is(rangeErr, fs.ErrorRangeIgnored) {
+				_ = resp.Body.Close()
+				return true, fserrors.RetryError(rangeErr)
+			}
+		}
+		return shouldRetry(ctx, resp, err)
 	})
 	if err != nil {
 		if statusCode(err) == http.StatusNotFound {
@@ -718,10 +700,28 @@ func (o *Object) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadClo
 		}
 		return nil, err
 	}
-	if resp.StatusCode == http.StatusPartialContent || (offset == 0 && limit < 0) {
+	if rangeErr == nil {
 		return resp.Body, nil
 	}
-	// Server ignored the Range: skip to offset and stop after limit
+	// The server sent the whole document: skip to offset and stop after limit
+	size := o.size
+	if size < 0 {
+		size = resp.ContentLength
+	}
+	var offset, limit int64 = 0, -1
+	for _, option := range options {
+		switch x := option.(type) {
+		case *fs.RangeOption:
+			if x.Start < 0 && size < 0 {
+				// counts from an end which only reading to it would find
+				_ = resp.Body.Close()
+				return nil, rangeErr
+			}
+			offset, limit = x.Decode(size)
+		case *fs.SeekOption:
+			offset, limit = x.Offset, -1
+		}
+	}
 	if _, err := io.CopyN(io.Discard, resp.Body, offset); err != nil {
 		_ = resp.Body.Close()
 		return nil, fmt.Errorf("skipping to offset %d: %w", offset, err)
@@ -740,38 +740,46 @@ func (o *Object) conditionalHeaders() map[string]string {
 	return map[string]string{"If-Match": `"` + o.etag + `"`}
 }
 
-// contentType is the type to upload src with: its own if it has a real one,
-// else the document's current type (apps rely on it, and the name is
+// uploadContentType is the type to upload src with: its own if it has a real
+// one, else the document's current type (apps rely on it, and the name is
 // unchanged so guessing from it can't do better), else a guess from the name.
 // application/octet-stream doesn't count as real: an editor's temp file
 // renamed over the document gets it as a guess.
-func (o *Object) contentType(ctx context.Context, src fs.ObjectInfo) string {
+func (o *Object) uploadContentType(ctx context.Context, src fs.ObjectInfo) (string, error) {
 	if do, ok := src.(fs.MimeTyper); ok {
 		if t := do.MimeType(ctx); t != "" && t != "application/octet-stream" {
-			return t
+			return t, nil
 		}
 	}
+	mimeType := o.mimeType
 	if !o.hasMetaData {
 		// A Put may still land on a document (rcat, --no-check-dest, the VFS
 		// uploading a temp file renamed over one), so look for a type to keep
 		existing := &Object{fs: o.fs, remote: o.remote}
-		if existing.readMetaData(ctx) == nil {
-			o.mimeType = existing.mimeType
+		err := existing.readMetaData(ctx)
+		if err != nil && !errors.Is(err, fs.ErrorObjectNotFound) && !errors.Is(err, fs.ErrorIsDir) {
+			// a document may be there, and a guess would replace its type
+			return "", err
 		}
+		mimeType = existing.mimeType
 	}
-	if o.mimeType != "" {
-		return o.mimeType
+	if mimeType != "" {
+		return mimeType, nil
 	}
-	return fs.MimeTypeFromName(src.Remote())
+	return fs.MimeTypeFromName(src.Remote()), nil
 }
 
 // upload sends the document with PUT, then reads back its metadata
 func (o *Object) upload(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) error {
+	contentType, err := o.uploadContentType(ctx, src)
+	if err != nil {
+		return err
+	}
 	opts := rest.Opts{
 		Method:       "PUT",
 		Path:         o.fs.filePath(o.remote),
 		Body:         in,
-		ContentType:  o.contentType(ctx, src),
+		ContentType:  contentType,
 		ExtraHeaders: o.conditionalHeaders(),
 		Options:      options,
 		NoResponse:   true,
@@ -780,10 +788,10 @@ func (o *Object) upload(ctx context.Context, in io.Reader, src fs.ObjectInfo, op
 		opts.ContentLength = &size
 	}
 	var resp *http.Response
-	err := o.fs.pacer.CallNoRetry(func() (bool, error) {
+	err = o.fs.pacer.CallNoRetry(func() (bool, error) {
 		var err error
 		resp, err = o.fs.srv.Call(ctx, &opts)
-		return o.fs.shouldRetry(ctx, resp, err)
+		return shouldRetry(ctx, resp, err)
 	})
 	if err != nil {
 		return err
@@ -810,16 +818,25 @@ func (o *Object) Remove(ctx context.Context) error {
 	err := o.fs.pacer.Call(func() (bool, error) {
 		tries++
 		resp, err := o.fs.srv.Call(ctx, &opts)
-		return o.fs.shouldRetry(ctx, resp, err)
+		return shouldRetry(ctx, resp, err)
 	})
-	if statusCode(err) == http.StatusNotFound {
-		if tries > 1 {
-			// an earlier try deleted it but its response was lost
-			return nil
+	switch statusCode(err) {
+	case http.StatusNotFound:
+	case http.StatusPreconditionFailed:
+		// Servers answer If-Match on a missing document with 412 too, so
+		// look whether it is a conflict or the document has gone
+		existing := &Object{fs: o.fs, remote: o.remote}
+		if !errors.Is(existing.readMetaData(ctx), fs.ErrorObjectNotFound) {
+			return err
 		}
-		return fs.ErrorObjectNotFound
+	default:
+		return err
 	}
-	return err
+	if tries > 1 {
+		// an earlier try deleted it but its response was lost
+		return nil
+	}
+	return fs.ErrorObjectNotFound
 }
 
 // ID returns the document's ETag
